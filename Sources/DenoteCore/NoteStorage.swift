@@ -181,8 +181,8 @@ public final class NoteStorage: @unchecked Sendable {
 
     public init(
         notesDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents")
-            .appendingPathComponent("Denote"),
+            .appendingPathComponent("Downloads")
+            .appendingPathComponent("denote-notes"),
         appSupportDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Denote")
     ) {

@@ -115,6 +115,7 @@ final class BlockEditorView: NSView {
     private static func resourceText(_ name: String, extension fileExtension: String) -> String {
         let resourceURL = Bundle.main.resourceURL
         let candidateURLs = [
+            Bundle.module.url(forResource: name, withExtension: fileExtension),
             resourceURL?.appendingPathComponent("\(name).\(fileExtension)"),
             resourceURL?.appendingPathComponent("Denote_Denote.bundle").appendingPathComponent("\(name).\(fileExtension)")
         ]

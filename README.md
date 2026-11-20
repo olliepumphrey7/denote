@@ -5,7 +5,7 @@ Denote is a small native macOS menu-bar notes app for focused working notes: sum
 Notes are saved in:
 
 ```text
-~/Documents/Denote
+~/Downloads/denote-notes
 ```
 
 App window state is saved in:
@@ -112,10 +112,32 @@ npm run build:editor
 swift build
 swift run DenoteChecks
 npm run test:editor
-./scripts/build-app.sh
-open "dist/Denote.app"
+./scripts/install-app.sh
+open -a "Denote"
 ```
 
 ## Notes Format
 
-Each note is stored as a `.note.json` file in `~/Documents/Denote`. The file contains the editor document model, rendered HTML, and plain text fallback. These files are local and are not synced by the app itself.
+Each note is stored as a `.note.json` file in `~/Downloads/denote-notes`. The file contains the editor document model, rendered HTML, and plain text fallback. These files are local and are not synced by the app itself.
+
+
+## Encrypted GitHub backup
+
+This Mac is configured to encrypt notes before uploading them to the private `olliepumphrey7/denote-notes-backup` repository. The repository contains an age-encrypted archive, its public recipient and restore instructions. Plaintext note files and private keys stay outside Git.
+
+Open **Encrypted Backup…** from the notch context menu or Denote menu. **Back Up Now** saves the open note and reports the verified remote result. Automatic backups run on launch, hourly while Denote is open and after a normal quit saves the note. The checkbox pauses automatic and manual uploads through the helper. Offline or rejected pushes leave the local encrypted snapshot intact and retain the last successful backup time. No force-push or automatic merge is used.
+
+The configuration, status and helper binaries live in `~/Library/Application Support/DenoteBackup`. The private recovery identity starts in its `recovery/denote-recovery-key.txt` file. Use **Show Recovery Key File** to locate it. Store a copy separately from this Mac and outside GitHub. You can then remove the local private key; future backups need only the public recipient. Keep the recipient unchanged to retain access with that recovery identity.
+
+To restore, follow the instructions in the private backup repository. Use a separate destination folder before replacing notes. The helper also supports a guarded restore that refuses existing destinations and unsafe archive paths:
+
+```sh
+/usr/bin/python3 Sources/Denote/Resources/denote-backup.py restore \
+  --archive /path/to/notes.tar.gz.age \
+  --identity /path/to/denote-recovery-key.txt \
+  --destination /path/to/new-restore-folder
+```
+
+Encryption uses the official age v1.3.2 ARM64 helper on this Mac. Its downloaded release asset was checked against the publisher's SHA-256 digest. A new Mac needs age and a configured private backup checkout; preserve the recovery key before changing or removing the setup. GitHub still sees the repository, commit times and encrypted archive size.
+
+Run the encryption/restore checks with `/usr/bin/python3 Tests/encrypted-backup.test.py`. They use temporary local repositories and generated test keys.

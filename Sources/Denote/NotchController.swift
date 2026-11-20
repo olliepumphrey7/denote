@@ -20,6 +20,7 @@ final class NotchController: NSObject {
     private let onOpenNote: (URL) -> Void
     private let onArchiveNote: (URL) -> Void
     private let onOpenSettings: () -> Void
+    private let onOpenBackup: () -> Void
     private let screenNumber: NSNumber
     private let syntheticMenuBarHeight: CGFloat
     private let usesSyntheticNotch: Bool
@@ -43,7 +44,8 @@ final class NotchController: NSObject {
         onNewNote: @escaping () -> Void,
         onOpenNote: @escaping (URL) -> Void,
         onArchiveNote: @escaping (URL) -> Void,
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping () -> Void,
+        onOpenBackup: @escaping () -> Void
     ) {
         self.storage = storage
         self.activeNoteURL = activeNoteURL
@@ -56,6 +58,7 @@ final class NotchController: NSObject {
         self.onOpenNote = onOpenNote
         self.onArchiveNote = onArchiveNote
         self.onOpenSettings = onOpenSettings
+        self.onOpenBackup = onOpenBackup
         self.screenNumber = Self.screenNumber(for: screen)
         self.syntheticMenuBarHeight = Self.menuBarHeight(for: screen)
         self.usesSyntheticNotch = screen.safeAreaInsets.top <= 0
@@ -352,6 +355,10 @@ final class NotchController: NSObject {
         configure(settings)
         menu.addItem(settings)
 
+        let backup = NSMenuItem(title: "Encrypted Backup…", action: #selector(openBackupFromMenu(_:)), keyEquivalent: "")
+        configure(backup)
+        menu.addItem(backup)
+
         let shortcut = NSMenuItem(
             title: "Shortcut: \(shortcutTitle())",
             action: nil,
@@ -396,6 +403,10 @@ final class NotchController: NSObject {
 
     @objc private func openSettingsFromMenu(_ sender: NSMenuItem) {
         onOpenSettings()
+    }
+
+    @objc private func openBackupFromMenu(_ sender: NSMenuItem) {
+        onOpenBackup()
     }
 
     @objc private func quitFromMenu(_ sender: NSMenuItem) {

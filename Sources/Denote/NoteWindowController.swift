@@ -62,7 +62,6 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private var preset: SizePreset
     private var isPinned: Bool
     private var autosaveTimer: Timer?
-    private var previouslyFocusedApplication: NSRunningApplication?
 
     init(
         storage: NoteStorage,
@@ -400,10 +399,6 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     func showAndActivate() {
         guard let window else { return }
-        if let frontmost = NSWorkspace.shared.frontmostApplication,
-           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            previouslyFocusedApplication = frontmost
-        }
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
@@ -421,10 +416,6 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     func hideWindow() {
         saveNow()
         window?.orderOut(nil)
-        if let previous = previouslyFocusedApplication,
-           previous.isTerminated == false {
-            previous.activate(options: [.activateAllWindows])
-        }
     }
 
     func saveCurrentNote() {

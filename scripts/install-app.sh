@@ -18,4 +18,10 @@ rm -rf "$TARGET_APP"
 cp -R "$SOURCE_APP" "$TARGET_APP"
 rm -rf "$SOURCE_APP"
 
+# dist/Denote.app uses the same bundle id as the installed app. Leaving it
+# registered makes Launch Services and Spotlight offer several copies of Denote.
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+"$LSREGISTER" -u "$SOURCE_APP" >/dev/null 2>&1 || true
+"$LSREGISTER" -f "$TARGET_APP"
+
 echo "$TARGET_APP"

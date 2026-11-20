@@ -14,11 +14,15 @@ rm -rf "$BUNDLE"
 mkdir -p "$MACOS" "$CONTENTS/Resources"
 cp ".build/release/Denote" "$MACOS/Denote"
 cp "Brand/Denote.icns" "$CONTENTS/Resources/Denote.icns"
-if [[ -d ".build/arm64-apple-macosx/release/Denote_Denote.bundle" ]]; then
-  cp -R ".build/arm64-apple-macosx/release/Denote_Denote.bundle" "$CONTENTS/Resources/"
-elif [[ -d ".build/release/Denote_Denote.bundle" ]]; then
-  cp -R ".build/release/Denote_Denote.bundle" "$CONTENTS/Resources/"
+# SwiftPM's release symlink selects the active build layout. An older
+# architecture-specific directory can still exist with stale resources.
+RESOURCE_BUNDLE="$ROOT/.build/release/Denote_Denote.bundle"
+if [[ ! -d "$RESOURCE_BUNDLE" ]]; then
+  echo "Current Denote resource bundle is missing: $RESOURCE_BUNDLE" >&2
+  exit 1
 fi
+cp -R "$RESOURCE_BUNDLE" "$CONTENTS/Resources/"
+
 
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -15,12 +15,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 appSupportDirectory: supportURL
             )
         }
-        return NoteStorage()
+        return NoteStorage(
+            notesDirectory: FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Downloads")
+                .appendingPathComponent("denote-notes")
+        )
     }()
     private let hotKeyManager = GlobalHotKeyManager()
     private var noteController: NoteWindowController?
     private var notchControllers: [NotchController] = []
     private var settingsController: ShortcutSettingsWindowController?
+    private var backupController: EncryptedBackupController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
@@ -56,6 +61,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         saveState()
+        let backup = EncryptedBackupController()
+        backup.beforeBackup = { [weak self] in
+            self?.noteController?.saveCurrentNote()
+            self?.saveState()
+        }
+        backupController = backup
+        backup.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -63,8 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        backupController?.stop()
         noteController?.saveCurrentNote()
         saveState()
+        backupController?.finishAfterQuitting()
         notchControllers.forEach { $0.invalidate() }
         NotificationCenter.default.removeObserver(self)
     }
@@ -90,6 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settingsController?.showSettings()
         refreshNotches()
+    }
+
+    @objc func showBackupSettings(_ sender: Any?) {
+        backupController?.showSettings()
     }
 
     @objc func toggleNoteWindow(_ sender: Any?) {
@@ -175,6 +193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onOpenSettings: { [weak self] in
                     self?.showSettings(nil)
+                },
+                onOpenBackup: { [weak self] in
+                    self?.showBackupSettings(nil)
                 }
             )
         }
@@ -265,6 +286,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         settings.target = self
         appMenu.addItem(settings)
+        let backup = NSMenuItem(title: "Encrypted Backup…", action: #selector(showBackupSettings(_:)), keyEquivalent: "")
+        backup.target = self
+        appMenu.addItem(backup)
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(
             title: "Quit Denote",
