@@ -4,16 +4,17 @@ import Foundation
 // The payload is an immutable value, owned by each completed subprocess call.
 private struct EncryptedBackupMessage: @unchecked Sendable {
     let text: String
+    let warning: String?
 }
 
 private actor EncryptedBackupRunner {
     func run(_ action: String) -> EncryptedBackupMessage {
-        EncryptedBackupMessage(text: makeMessage(action))
+        makeMessage(action)
     }
 
-    private func makeMessage(_ action: String) -> String {
+    private func makeMessage(_ action: String) -> EncryptedBackupMessage {
         guard let script = Bundle.module.url(forResource: "denote-backup", withExtension: "py") else {
-            return "Backup helper is missing from this build."
+            return EncryptedBackupMessage(text: "Backup helper is missing from this build.", warning: nil)
         }
         let process = Process()
         let output = Pipe()
@@ -26,15 +27,20 @@ private actor EncryptedBackupRunner {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return "Could not read backup status."
+                return EncryptedBackupMessage(text: "Could not read backup status.", warning: nil)
             }
             var message = result["message"] as? String ?? "Backup status unavailable."
             if let last = result["lastSuccess"] as? String {
                 message += "\nLast successful backup: \(last)"
             }
-            return message
+            let warning = (result["warning"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let visibleWarning = (warning?.isEmpty == false) ? warning : nil
+            if let visibleWarning {
+                message += "\n\n" + visibleWarning
+            }
+            return EncryptedBackupMessage(text: message, warning: visibleWarning)
         } catch {
-            return "Could not start backup. Check the helper and your GitHub sign-in."
+            return EncryptedBackupMessage(text: "Could not start backup. Check the helper and your GitHub sign-in.", warning: nil)
         }
     }
 }
@@ -44,6 +50,7 @@ final class EncryptedBackupController: NSWindowController {
     private let runner = EncryptedBackupRunner()
     private var timer: Timer?
     private var busy = false
+    private var didWarn = false
     private let status = NSTextField(wrappingLabelWithString: "Checking backup status…")
     private let backUp = NSButton(title: "Back Up Now", target: nil, action: nil)
     private let enabled = NSButton(checkboxWithTitle: "Enable backups (on launch, hourly and on quit)", target: nil, action: nil)
@@ -119,7 +126,7 @@ final class EncryptedBackupController: NSWindowController {
         window?.center()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
-        Task { status.stringValue = await runner.run("status").text }
+        Task { applyStatus(await runner.run("status"), notify: false) }
     }
 
     private func refreshEnabled() {
@@ -151,9 +158,27 @@ final class EncryptedBackupController: NSWindowController {
         backUp.isEnabled = false
         status.stringValue = "Encrypting and checking backup…"
         Task {
-            status.stringValue = await runner.run("snapshot").text
+            applyStatus(await runner.run("snapshot"), notify: true)
             busy = false
             refreshEnabled()
+        }
+    }
+
+    private func applyStatus(_ message: EncryptedBackupMessage, notify: Bool) {
+        status.stringValue = message.text
+        status.textColor = message.warning == nil ? .labelColor : .systemRed
+        guard notify, let warning = message.warning, !didWarn else { return }
+        didWarn = true
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Notes have not been backed up recently"
+        alert.informativeText = warning
+        alert.addButton(withTitle: "Show Backup")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn {
+            window?.center()
+            showWindow(nil)
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 

@@ -14,9 +14,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 ROOT = Path.home() / 'Library/Application Support/DenoteBackup'
 ALLOWED = {'notes.tar.gz.age', 'README.md', 'recipient.txt'}
+NETWORK_ATTEMPTS = 3
+STALE_AFTER = datetime.timedelta(hours=24)
 
 class BackupError(Exception):
     pass
@@ -57,6 +60,42 @@ def run(argv, cwd=None, data=None, timeout=120):
 
 def git(repo, args):
     return run(['/usr/bin/git', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false'] + args, cwd=str(repo))
+
+def git_remote(repo, args):
+    """Retry push and remote verification. A dropped connection should not end the backup on the first try."""
+    delay = 2
+    error = None
+    for attempt in range(NETWORK_ATTEMPTS):
+        try:
+            return git(repo, args)
+        except BackupError as e:
+            error = e
+            if attempt + 1 == NETWORK_ATTEMPTS:
+                break
+            time.sleep(delay)
+            delay *= 2
+    raise BackupError(f'{error} Tried {NETWORK_ATTEMPTS} times.')
+
+def freshness_warning(last_success):
+    if not last_success:
+        return 'Notes have not been backed up yet.'
+    try:
+        when = datetime.datetime.fromisoformat(last_success)
+    except ValueError:
+        return 'Notes have not been backed up recently. The recorded backup time is unreadable.'
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    when = when.astimezone(datetime.timezone.utc)
+    if datetime.datetime.now(datetime.timezone.utc) - when <= STALE_AFTER:
+        return None
+    return 'Notes have not been backed up since ' + when.strftime('%Y-%m-%d %H:%M UTC') + '.'
+
+def public_state(state):
+    visible = {k: v for k, v in state.items() if k != 'lastSnapshotHash'}
+    warning = freshness_warning(state.get('lastSuccess'))
+    if warning:
+        visible['warning'] = warning
+    return visible
 
 def archive_notes(notes, app_state=None):
     notes = Path(notes)
@@ -126,7 +165,8 @@ def snapshot(config_path):
     state = read_json(state_path)
     if not config.get('enabled'):
         state.pop('lastSnapshotHash', None)
-        return {**state, 'ok': True, 'message': 'Encrypted backup is paused.'}
+        visible = {k: v for k, v in state.items() if k not in {'lastSnapshotHash', 'warning'}}
+        return {**visible, 'ok': True, 'message': 'Encrypted backup is paused.'}
     state['lastAttempt'] = now()
     state['ok'] = False
     try:
@@ -161,20 +201,22 @@ def snapshot(config_path):
             state['lastSnapshotHash'] = source_hash
             state['snapshotFiles'] = file_count
             save_json(state_path, state)
-        git(repo, ['push', 'origin', 'HEAD:refs/heads/main'])
+        git_remote(repo, ['push', 'origin', 'HEAD:refs/heads/main'])
         # Check the actual remote branch, rather than assuming a successful local commit is a backup.
         local = git(repo, ['rev-parse', 'HEAD']).decode().strip()
-        remote_tip = git(repo, ['ls-remote', '--heads', 'origin', 'refs/heads/main']).decode().split()
+        remote_tip = git_remote(repo, ['ls-remote', '--heads', 'origin', 'refs/heads/main']).decode().split()
         if not remote_tip or remote_tip[0] != local:
             raise BackupError('The remote branch could not be verified. Local encrypted snapshot is retained.')
         state.update(ok=True, lastSuccess=now(), message='Encrypted notes are backed up to your private GitHub repository.', commit=local)
+        state.pop('warning', None)
         save_json(state_path, state)
-        return {k: v for k, v in state.items() if k != 'lastSnapshotHash'}
+        return public_state(state)
     except Exception as e:
         message = str(e) if isinstance(e, BackupError) else 'Backup failed. The existing remote backup and local notes were left unchanged.'
         state.update(ok=False, message=message)
+        state.pop('warning', None)
         save_json(state_path, state)
-        return {k: v for k, v in state.items() if k != 'lastSnapshotHash'}
+        return public_state(state)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -188,9 +230,12 @@ def main():
     if args.action == 'status':
         state = read_json(Path(args.config).parent / 'status.json')
         state.pop('lastSnapshotHash', None)
+        state.pop('warning', None)
         result = state or {'ok': False, 'message': 'No encrypted backup has completed yet.'}
         if not read_json(args.config).get('enabled'):
             result.update(ok=True, message='Encrypted backup is paused.')
+        else:
+            result = public_state(result)
     elif args.action == 'restore':
         if not all([args.archive, args.identity, args.destination]):
             parser.error('restore requires --archive, --identity and --destination')

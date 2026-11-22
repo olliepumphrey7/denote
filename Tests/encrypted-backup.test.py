@@ -1,3 +1,4 @@
+import datetime
 import importlib.util
 import io
 import json
@@ -92,6 +93,71 @@ class BackupTests(unittest.TestCase):
         (self.repo / 'plain.txt').write_text('must not upload')
         self.git(['add', 'plain.txt'], self.repo)
         self.assertFalse(backup.snapshot(self.config)['ok'])
+
+    def test_push_retries_then_succeeds(self):
+        calls = {'push': 0}
+        slept = []
+        real = backup.git
+        def flaky(repo, args):
+            if args[:1] == ['push']:
+                calls['push'] += 1
+                if calls['push'] < backup.NETWORK_ATTEMPTS:
+                    raise backup.BackupError('git failed. Check GitHub sign-in, repository access and network availability.')
+            return real(repo, args)
+        backup.git = flaky
+        backup.time.sleep = lambda delay: slept.append(delay)
+        try:
+            result = backup.snapshot(self.config)
+        finally:
+            backup.git = real
+            backup.time.sleep = __import__('time').sleep
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(calls['push'], backup.NETWORK_ATTEMPTS)
+        self.assertEqual(slept, [2, 4])
+        self.assertNotIn('warning', result)
+
+    def test_failed_remote_warns_when_last_success_is_old(self):
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        state_path = self.config.parent / 'status.json'
+        state = json.loads(state_path.read_text())
+        state['lastSuccess'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=30)).isoformat()
+        state_path.write_text(json.dumps(state))
+        before = self.git(['rev-parse', 'HEAD'], self.repo)
+        real = backup.git
+        def fail_remote(repo, args):
+            if args[:1] == ['push'] or args[:1] == ['ls-remote']:
+                raise backup.BackupError('git failed. Check GitHub sign-in, repository access and network availability.')
+            return real(repo, args)
+        backup.git = fail_remote
+        backup.time.sleep = lambda delay: None
+        try:
+            result = backup.snapshot(self.config)
+        finally:
+            backup.git = real
+            backup.time.sleep = __import__('time').sleep
+        self.assertFalse(result['ok'])
+        self.assertIn('Tried 3 times.', result['message'])
+        self.assertIn('Notes have not been backed up since', result['warning'])
+        self.assertEqual(before, self.git(['rev-parse', 'HEAD'], self.repo))
+        saved = json.loads(state_path.read_text())
+        self.assertNotIn('warning', saved)
+
+    def test_recent_backup_has_no_warning_after_a_failed_push(self):
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        real = backup.git
+        def fail_push(repo, args):
+            if args[:1] == ['push']:
+                raise backup.BackupError('git failed. Check GitHub sign-in, repository access and network availability.')
+            return real(repo, args)
+        backup.git = fail_push
+        backup.time.sleep = lambda delay: None
+        try:
+            result = backup.snapshot(self.config)
+        finally:
+            backup.git = real
+            backup.time.sleep = __import__('time').sleep
+        self.assertFalse(result['ok'])
+        self.assertNotIn('warning', result)
 
     def test_restore_blocks_traversal(self):
         output = io.BytesIO()
