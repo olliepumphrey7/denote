@@ -26,7 +26,7 @@ App window state is saved in:
 - Click the new-note icon on the right side to create and open a note.
 - Right-click the island for Settings, the configured shortcut, and Quit.
 - Press `Option-Space` to show or hide the current note from anywhere.
-- Double-click the note title in the window toolbar to rename it.
+- Click the note title in the window toolbar to rename it. Press Return to save.
 - Change the global shortcut from Denote Settings.
 - Work with one note window at a time; selecting or creating a note swaps the document in that window.
 
@@ -34,6 +34,7 @@ App window state is saved in:
 
 - Pin the note window above other windows with the always-hover toggle.
 - Toggle the window between standard and small modes.
+- Double-click an empty part of the window toolbar to maximise the window or restore its previous size.
 - Restore the active note and window position when Denote relaunches.
 - Use the same notch interaction on notchless and external displays through a narrower synthetic top-centre island.
 
@@ -41,7 +42,7 @@ App window state is saved in:
 
 - Dictate notes with high-quality local voice transcription.
 - Autosave every open note as you work.
-- Use random readable note names and double-click the title to rename.
+- Start with a readable, randomly generated note name.
 
 ### Edit without fighting paste
 

@@ -52,7 +52,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private let onChange: () -> Void
     private let editorView = BlockEditorView()
     private let voiceTranscriber = VoiceTranscriber()
-    private let titleLabel = DraggableTitleLabel()
+    private let titleLabel = NoteTitleLabel()
     private let titleMicrophoneButton = HoverButton()
     private let titleField = NSTextField()
     private weak var sizeButton: NSButton?
@@ -216,6 +216,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     private func showTitlePopover(relativeTo sender: NSView) {
+        guard titlePopover?.isShown != true else { return }
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentSize = NSSize(width: 360, height: 78)
@@ -254,10 +255,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         titlePopover = popover
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.window?.makeFirstResponder(self.titleField)
-            self.titleField.currentEditor()?.selectAll(nil)
+        DispatchQueue.main.async { [weak self, weak popover] in
+            guard let self, popover?.isShown == true else { return }
+            self.titleField.selectText(nil)
         }
     }
 
@@ -268,6 +268,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     private func updateTitle(from rawTitle: String) {
         let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != noteTitle else { return }
         noteTitle = trimmed.isEmpty ? storage.randomNoteTitle() : trimmed
         if editorView.currentDocument().isBlank == false {
             noteURL = (try? storage.renameNote(at: noteURL, id: noteID, title: noteTitle)) ?? noteURL
@@ -322,9 +323,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.toolTip = "Double-click to rename"
-        titleLabel.setAccessibilityHelp("Double-click to rename this note")
-        titleLabel.onDoubleClick = { [weak self] in
+        titleLabel.toolTip = "Click to rename"
+        titleLabel.setAccessibilityHelp("Edit the name of this note")
+        titleLabel.onPress = { [weak self] in
             guard let self else { return }
             self.showTitlePopover(relativeTo: self.titleLabel)
         }
@@ -559,6 +560,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     private func updateTitleButton() {
         titleLabel.stringValue = noteTitle
+        titleLabel.setAccessibilityLabel(noteTitle)
         titleField.stringValue = noteTitle
     }
 
@@ -941,14 +943,36 @@ private final class HoverButton: NSButton {
 private final class NoteWindow: NSWindow {
     var onMiniaturize: (() -> Bool)?
 
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, event.clickCount == 2,
+           isEmptyTitleBar(at: event.locationInWindow) {
+            performZoom(nil)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private func isEmptyTitleBar(at point: NSPoint) -> Bool {
+        guard point.y >= contentLayoutRect.maxY, let frameView = contentView?.superview else {
+            return false
+        }
+
+        var view = frameView.hitTest(frameView.superview?.convert(point, from: nil) ?? point)
+        while let hit = view, hit !== frameView {
+            if hit is NSControl { return false }
+            view = hit.superview
+        }
+        return true
+    }
+
     override func miniaturize(_ sender: Any?) {
         if onMiniaturize?() == true { return }
         super.miniaturize(sender)
     }
 }
 
-private final class DraggableTitleLabel: NSTextField {
-    var onDoubleClick: (() -> Void)?
+private final class NoteTitleLabel: NSTextField {
+    var onPress: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -957,18 +981,22 @@ private final class DraggableTitleLabel: NSTextField {
         isBordered = false
         isBezeled = false
         drawsBackground = false
+        setAccessibilityRole(.button)
     }
 
     required init?(coder: NSCoder) {
         nil
     }
 
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount >= 2 {
-            onDoubleClick?()
-            return
-        }
-        window?.performDrag(with: event)
+        onPress?()
     }
 
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
 }
