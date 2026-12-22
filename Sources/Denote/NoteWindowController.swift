@@ -323,9 +323,9 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.toolTip = "Click to rename"
-        titleLabel.setAccessibilityHelp("Edit the name of this note")
-        titleLabel.onPress = { [weak self] in
+        titleLabel.toolTip = "Drag to move the window. Right-click to rename."
+        titleLabel.setAccessibilityHelp("Activate to rename this note")
+        titleLabel.onRename = { [weak self] in
             guard let self else { return }
             self.showTitlePopover(relativeTo: self.titleLabel)
         }
@@ -944,25 +944,32 @@ private final class NoteWindow: NSWindow {
     var onMiniaturize: (() -> Bool)?
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+           let title = titleBarControl(at: event.locationInWindow) as? NoteTitleLabel {
+            title.onRename?()
+            return
+        }
         if event.type == .leftMouseDown, event.clickCount == 2,
-           isEmptyTitleBar(at: event.locationInWindow) {
+           event.locationInWindow.y >= contentLayoutRect.maxY,
+           titleBarControl(at: event.locationInWindow) == nil {
             performZoom(nil)
             return
         }
         super.sendEvent(event)
     }
 
-    private func isEmptyTitleBar(at point: NSPoint) -> Bool {
+    private func titleBarControl(at point: NSPoint) -> NSControl? {
         guard point.y >= contentLayoutRect.maxY, let frameView = contentView?.superview else {
-            return false
+            return nil
         }
 
         var view = frameView.hitTest(frameView.superview?.convert(point, from: nil) ?? point)
         while let hit = view, hit !== frameView {
-            if hit is NSControl { return false }
+            if let control = hit as? NSControl { return control }
             view = hit.superview
         }
-        return true
+        return nil
     }
 
     override func miniaturize(_ sender: Any?) {
@@ -972,7 +979,7 @@ private final class NoteWindow: NSWindow {
 }
 
 private final class NoteTitleLabel: NSTextField {
-    var onPress: (() -> Void)?
+    var onRename: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -990,13 +997,15 @@ private final class NoteTitleLabel: NSTextField {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
-        onPress?()
+        window?.performDrag(with: event)
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let onPress else { return false }
-        onPress()
+        guard let onRename else { return false }
+        onRename()
         return true
     }
 }

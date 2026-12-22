@@ -26,7 +26,7 @@ App window state is saved in:
 - Click the new-note icon on the right side to create and open a note.
 - Right-click the island for Settings, the configured shortcut, and Quit.
 - Press `Option-Space` to show or hide the current note from anywhere.
-- Click the note title in the window toolbar to rename it. Press Return to save.
+- Drag the note title to move the window. Right-click or Control-click the title to rename it, then press Return to save.
 - Change the global shortcut from Denote Settings.
 - Work with one note window at a time; selecting or creating a note swaps the document in that window.
 
