@@ -20,6 +20,9 @@ final class VoiceTranscriber: NSObject, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var whisperKit: WhisperKit?
+    private let cohere = CohereTranscriber()
+
+    static let useWhisperKey = "UseWhisperForTranscription"
 
     func toggleRecording() {
         switch state {
@@ -43,12 +46,13 @@ final class VoiceTranscriber: NSObject, AVAudioRecorderDelegate {
             do {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("denote-transcription-\(UUID().uuidString)")
-                    .appendingPathExtension("m4a")
+                    .appendingPathExtension("wav")
                 let settings: [String: Any] = [
-                    AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-                    AVSampleRateKey: 44_100,
+                    AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                    AVSampleRateKey: 16_000,
                     AVNumberOfChannelsKey: 1,
-                    AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false
                 ]
                 let recorder = try AVAudioRecorder(url: url, settings: settings)
                 recorder.delegate = self
@@ -84,17 +88,7 @@ final class VoiceTranscriber: NSObject, AVAudioRecorderDelegate {
         Task {
             defer { try? FileManager.default.removeItem(at: url) }
             do {
-                if whisperKit == nil {
-                    whisperKit = try await WhisperKit(WhisperKitConfig(model: "small"))
-                }
-                guard let whisperKit else {
-                    state = .failed("WhisperKit failed to load")
-                    return
-                }
-                let results = try await whisperKit.transcribe(audioPath: url.path)
-                let text = results
-                    .map(\.text)
-                    .joined(separator: " ")
+                let text = try await transcript(for: url)
                     .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
                 if text.isEmpty {
                     state = .idle
@@ -106,6 +100,24 @@ final class VoiceTranscriber: NSObject, AVAudioRecorderDelegate {
                 state = .failed(error.localizedDescription)
             }
         }
+    }
+
+    private func transcript(for url: URL) async throws -> String {
+        if !UserDefaults.standard.bool(forKey: Self.useWhisperKey), CohereTranscriber.isInstalled {
+            do {
+                return try await cohere.transcribe(url)
+            } catch {
+                NSLog("Cohere transcription failed. Falling back to Whisper Small. %@", error.localizedDescription)
+            }
+        }
+
+        if whisperKit == nil {
+            whisperKit = try await WhisperKit(WhisperKitConfig(model: "small"))
+        }
+        guard let whisperKit else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return try await whisperKit.transcribe(audioPath: url.path).map(\.text).joined(separator: " ")
     }
 
     private func requestMicrophoneAccess() async -> Bool {

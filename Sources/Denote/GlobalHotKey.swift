@@ -148,12 +148,13 @@ final class ShortcutSettingsWindowController: NSWindowController {
     private let recorder = ShortcutRecorderView()
     private let helpLabel = NSTextField(labelWithString: "")
     private let errorLabel = NSTextField(labelWithString: "")
+    private let useWhisper = NSButton(checkboxWithTitle: "Use Whisper Small", target: nil, action: nil)
 
     init(hotKeyManager: GlobalHotKeyManager) {
         self.hotKeyManager = hotKeyManager
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 190),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 278),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -172,6 +173,13 @@ final class ShortcutSettingsWindowController: NSWindowController {
     func showSettings() {
         recorder.shortcut = hotKeyManager.shortcut
         errorLabel.isHidden = true
+        let cohereInstalled = CohereTranscriber.isInstalled
+        useWhisper.isEnabled = cohereInstalled
+        useWhisper.state = !cohereInstalled || UserDefaults.standard.bool(forKey: VoiceTranscriber.useWhisperKey)
+            ? .on : .off
+        useWhisper.toolTip = cohereInstalled
+            ? "Use Whisper Small instead of Cohere Transcribe 2 Large"
+            : "Run scripts/install-cohere.sh to enable Cohere Transcribe 2 Large"
         if window?.isVisible == false {
             window?.center()
         }
@@ -185,17 +193,17 @@ final class ShortcutSettingsWindowController: NSWindowController {
 
         let heading = NSTextField(labelWithString: "Global keyboard shortcut")
         heading.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        heading.frame = NSRect(x: 24, y: 137, width: 260, height: 22)
+        heading.frame = NSRect(x: 24, y: 225, width: 260, height: 22)
         content.addSubview(heading)
 
         helpLabel.stringValue = "Click the shortcut, then press a new key combination."
         helpLabel.font = NSFont.systemFont(ofSize: 12)
         helpLabel.textColor = .secondaryLabelColor
-        helpLabel.frame = NSRect(x: 24, y: 113, width: 360, height: 18)
+        helpLabel.frame = NSRect(x: 24, y: 201, width: 360, height: 18)
         content.addSubview(helpLabel)
 
         recorder.shortcut = hotKeyManager.shortcut
-        recorder.frame = NSRect(x: 24, y: 62, width: 228, height: 38)
+        recorder.frame = NSRect(x: 24, y: 150, width: 228, height: 38)
         recorder.onRecordingChanged = { [weak self] isRecording in
             if isRecording {
                 self?.hotKeyManager.suspendForRecording()
@@ -225,14 +233,27 @@ final class ShortcutSettingsWindowController: NSWindowController {
             action: #selector(resetShortcut(_:))
         )
         resetButton.bezelStyle = .rounded
-        resetButton.frame = NSRect(x: 270, y: 67, width: 112, height: 30)
+        resetButton.frame = NSRect(x: 270, y: 155, width: 112, height: 30)
         content.addSubview(resetButton)
 
         errorLabel.font = NSFont.systemFont(ofSize: 11.5)
         errorLabel.textColor = .systemRed
-        errorLabel.frame = NSRect(x: 24, y: 28, width: 370, height: 18)
+        errorLabel.frame = NSRect(x: 24, y: 116, width: 370, height: 18)
         errorLabel.isHidden = true
         content.addSubview(errorLabel)
+
+        let transcriptionHeading = NSTextField(labelWithString: "Voice transcription")
+        transcriptionHeading.font = heading.font
+        transcriptionHeading.frame = NSRect(x: 24, y: 77, width: 260, height: 22)
+        content.addSubview(transcriptionHeading)
+        useWhisper.frame = NSRect(x: 24, y: 48, width: 260, height: 22)
+        useWhisper.target = self
+        useWhisper.action = #selector(updateTranscriptionModel)
+        content.addSubview(useWhisper)
+    }
+
+    @objc private func updateTranscriptionModel() {
+        UserDefaults.standard.set(useWhisper.state == .on, forKey: VoiceTranscriber.useWhisperKey)
     }
 
     @objc private func resetShortcut(_ sender: Any?) {

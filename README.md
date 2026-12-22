@@ -40,7 +40,7 @@ App window state is saved in:
 
 ### Capture quickly
 
-- Dictate notes with high-quality local voice transcription.
+- Dictate notes with Cohere Transcribe 2 Large on Apple silicon or Whisper Small.
 - Autosave every open note as you work.
 - Start with a readable, randomly generated note name.
 
@@ -102,6 +102,18 @@ npm run build:editor
 ```
 
 Quit and reopen Denote after updating.
+
+## Local voice transcription
+
+On Apple silicon, Denote defaults to [Cohere Transcribe 2 Large (8-bit MLX)](https://huggingface.co/mlx-community/cohere-transcribe-2.0-8bit) after you install its local runtime and model. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run this from the repository:
+
+```sh
+./scripts/install-cohere.sh
+```
+
+Setup downloads about 2.6 GB of model weights into the Hugging Face cache and creates a dedicated Python environment under `~/.local/share/denote/transcription`. The app reads the published model from disk. Recordings stay on the Mac. Allow microphone access when prompted, then click the microphone to start recording and click again to insert the transcript. The first clip loads the model, which stays in memory for subsequent clips.
+
+Cohere automatically detects which of its 14 supported languages you are speaking. For other languages, enable **Use Whisper Small** in **Denote Settings**. Denote also uses Whisper Small when the Cohere runtime is absent or Cohere reports a transcription error. Whisper Small may download its own model on first use.
 
 ## Development
 
