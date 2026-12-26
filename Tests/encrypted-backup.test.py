@@ -62,6 +62,65 @@ class BackupTests(unittest.TestCase):
         with self.assertRaises(backup.BackupError):
             backup.restore(self.repo / 'notes.tar.gz.age', self.identity, dest, age_bin / 'age')
 
+    def test_incremental_history_and_restore(self):
+        big = self.notes / 'Archive' / 'Large private note.json'
+        big.parent.mkdir()
+        original = os.urandom(128 * 1024)
+        big.write_bytes(original)
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        first = self.git(['rev-parse', 'HEAD'], self.repo).decode().strip()
+        part, = self.repo.glob('part-*.age')
+        self.assertNotIn(b'Large private note', part.read_bytes())
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        self.assertEqual(first, self.git(['rev-parse', 'HEAD'], self.repo).decode().strip())
+        (self.notes / 'small.json').write_text('small edit')
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        changed = self.git(['diff', '--name-only', first, 'HEAD'], self.repo)
+        self.assertEqual(changed, b'notes.tar.gz.age\n')
+        archive = self.repo / 'notes.tar.gz.age'
+        dest = self.root / 'complete'
+        backup.restore(archive, self.identity, dest, age_bin / 'age')
+        self.assertEqual((dest / 'Denote/Archive' / big.name).read_bytes(), original)
+        self.assertEqual((dest / 'Denote/small.json').read_text(), 'small edit')
+        # Missing or corrupt parts must fail before writing a single restored note.
+        data = part.read_bytes()
+        part.unlink()
+        for damaged in (None, b'corrupt'):
+            if damaged:
+                part.write_bytes(damaged)
+            with self.assertRaises(backup.BackupError):
+                backup.restore(archive, self.identity, self.root / 'incomplete', age_bin / 'age')
+            self.assertFalse((self.root / 'incomplete').exists())
+        part.write_bytes(data)
+        big.write_bytes(os.urandom(128 * 1024))
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        self.assertFalse(part.exists())
+        big.unlink()
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        self.assertFalse(list(self.repo.glob('part-*.age')))
+        self.git(['checkout', '--detach', first], self.repo)
+        old = self.root / 'old'
+        backup.restore(archive, self.identity, old, age_bin / 'age')
+        self.assertEqual((old / 'Denote/Archive' / big.name).read_bytes(), original)
+        self.assertFalse((old / 'Denote/small.json').exists())
+
+    def test_restore_original_single_archive(self):
+        raw = backup.pack([('Denote/old.json', b'old contents')])
+        cfg = json.loads(self.config.read_text())
+        archive = self.root / 'old.age'
+        archive.write_bytes(backup.run([cfg['age'], '-r', cfg['recipient']], data=raw))
+        dest = self.root / 'legacy'
+        backup.restore(archive, self.identity, dest, age_bin / 'age')
+        self.assertEqual((dest / 'Denote/old.json').read_bytes(), b'old contents')
+
+    def test_part_cache_loss_and_public_key_only(self):
+        self.identity.unlink()
+        (self.notes / 'big').write_bytes(os.urandom(70000))
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        (self.repo / '.git/denote-parts.json').unlink()
+        self.assertTrue(backup.snapshot(self.config)['ok'])
+        self.assertEqual(len(list(self.repo.glob('part-*.age'))), 1)
+
     def test_paused_backup_is_explicit(self):
         self.assertTrue(backup.snapshot(self.config)['ok'])
         cfg = json.loads(self.config.read_text())

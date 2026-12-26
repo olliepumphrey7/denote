@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Encrypt Denote snapshots locally; Git receives only an age archive and recovery instructions."""
+"""Encrypt Denote snapshots locally; Git receives only encrypted archives and public recovery information."""
 import argparse
 import contextlib
 import datetime
@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import signal
 from pathlib import Path
 import subprocess
@@ -17,6 +18,9 @@ import tempfile
 import time
 
 ROOT = Path.home() / 'Library/Application Support/DenoteBackup'
+PART = re.compile(r'part-[0-9a-f]{64}\.age')
+INDEX = 'Denote-parts.json'
+SPLIT_AT = 64 * 1024
 ALLOWED = {'notes.tar.gz.age', 'README.md', 'recipient.txt'}
 NETWORK_ATTEMPTS = 3
 STALE_AFTER = datetime.timedelta(hours=24)
@@ -97,7 +101,7 @@ def public_state(state):
         visible['warning'] = warning
     return visible
 
-def archive_notes(notes, app_state=None):
+def collect_notes(notes, app_state=None):
     notes = Path(notes)
     if not notes.is_dir() or notes.is_symlink():
         raise BackupError('The notes directory is missing or is a symbolic link.')
@@ -117,46 +121,147 @@ def archive_notes(notes, app_state=None):
             files.append(('Denote/' + rel.as_posix(), data))
     if app_state and Path(app_state).is_file():
         files.append(('Denote-app-state/state.json', Path(app_state).read_bytes()))
-    digest = hashlib.sha256()
+    if not any(name.startswith('Denote/') for name, _ in files):
+        raise BackupError('No note files found. Check the notes folder before backing up.')
+    if sum(len(data) for _, data in files) > 256 * 1024 * 1024:
+        raise BackupError('Snapshot exceeds the restore limit.')
+    return files
+
+def pack(files):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode='w:gz') as tar:
         for name, data in files:
-            digest.update(len(name.encode()).to_bytes(8, 'big'))
-            digest.update(name.encode())
-            digest.update(len(data).to_bytes(8, 'big'))
-            digest.update(data)
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o600
             tar.addfile(info, io.BytesIO(data))
-    return output.getvalue(), digest.hexdigest(), len(files)
+    return output.getvalue()
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def encrypt(config, files):
+    data = run([config['age'], '--encrypt', '-r', config['recipient']], data=pack(files))
+    if not data.startswith(b'age-encryption.org/v1\n'):
+        raise BackupError('Encryption failed.')
+    return data
+
+def write_cipher(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
+
+def update_snapshot(config, repo, tracked, state):
+    files = collect_notes(config['notes'], config.get('appState'))
+    # Local cache contains fingerprints only. Git receives ciphertext and opaque names.
+    cache = repo / '.git' / 'denote-parts.json'
+    previous = read_json(cache)
+    if not isinstance(previous, dict):
+        previous = {}
+    small, parts, keys = [], {}, []
+
+    def fingerprint(name, data):
+        return sha(json.dumps([config['recipient'], name, sha(data)]).encode())
+
+    def valid(name):
+        path = repo / name
+        return (name in tracked and path.is_file() and not path.is_symlink()
+                and sha(path.read_bytes()) == name[5:-4])
+
+    for name, data in files:
+        key = fingerprint(name, data)
+        keys.append(key)
+        if len(data) < SPLIT_AT:
+            small.append((name, data))
+            continue
+        part = previous.get(key, '')
+        if not isinstance(part, str) or not PART.fullmatch(part) or not valid(part):
+            encrypted = encrypt(config, [(name, data)])
+            part = 'part-' + sha(encrypted) + '.age'
+            write_cipher(repo / part, encrypted)
+        parts[key] = part
+
+    manifest = sorted(parts.values())
+    source_hash = sha(json.dumps([keys, manifest]).encode())
+    main = 'notes.tar.gz.age'
+    target = repo / main
+    existing = {n for n in tracked if PART.fullmatch(n)}
+    if (state.get('lastSnapshotHash') == source_hash and existing == set(manifest)
+            and main in tracked and not target.is_symlink() and target.is_file()
+            and sha(target.read_bytes()) == previous.get('main')):
+        return
+
+    for name in existing - set(manifest):
+        path = repo / name
+        if (path.exists() or path.is_symlink()) and not valid(name):
+            raise BackupError('Unexpected backup part modification. Review the checkout.')
+    if manifest:
+        small.append((INDEX, json.dumps(manifest).encode()))
+    encrypted = encrypt(config, small)
+    write_cipher(target, encrypted)
+    paths = [main] + sorted(existing | set(manifest))
+    if not tracked:
+        paths.extend(['README.md', 'recipient.txt'])
+    for name in existing - set(manifest):
+        path = repo / name
+        if path.exists():
+            path.unlink()
+    git(repo, ['add', '-A', '--'] + paths)
+    staged = set(git(repo, ['diff', '--cached', '--name-only', '-z']).decode().split('\0')) - {''}
+    if not staged.issubset(paths):
+        raise BackupError('Unexpected staged files were found. Upload was blocked.')
+    if staged:
+        git(repo, ['commit', '-m', 'Encrypted Denote snapshot'])
+    save_json(cache, dict(parts, main=sha(encrypted)))
+    state['lastSnapshotHash'] = source_hash
+    state['snapshotFiles'] = len(files)
 
 def restore(archive, identity, destination, age):
     destination = Path(destination)
     if destination.exists():
         raise BackupError('Choose a new destination folder. Restore never overwrites existing files.')
-    plain = run([str(age), '--decrypt', '-i', str(identity), str(archive)])
-    with tarfile.open(fileobj=io.BytesIO(plain), mode='r:gz') as tar:
-        members = tar.getmembers()
-        names = set()
-        total = 0
-        for m in members:
-            p = Path(m.name)
-            if p.is_absolute() or '..' in p.parts or not p.parts or p.parts[0] not in {'Denote', 'Denote-app-state'}:
-                raise BackupError('Archive contains an unsafe path.')
-            if not m.isfile() or m.name in names:
-                raise BackupError('Archive contains unsupported or duplicate entries.')
-            names.add(m.name)
-            total += m.size
-            if total > 256 * 1024 * 1024:
-                raise BackupError('Archive exceeds the restore size limit.')
-        destination.mkdir(parents=True, mode=0o700)
-        for m in members:
-            target = destination / m.name
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with target.open('xb') as f:
-                f.write(tar.extractfile(m).read())
-            target.chmod(0o600)
-    return {'ok': True, 'message': 'Restored into a separate folder. Originals were left unchanged.', 'files': len(members)}
+    files = {}
+    total = 0
+    parts = []
+    def unpack(data, is_main):
+        nonlocal total
+        plain = run([str(age), '--decrypt', '-i', str(identity)], data=data)
+        with tarfile.open(fileobj=io.BytesIO(plain), mode='r:gz') as tar:
+            for m in tar:
+                if not m.isfile():
+                    raise BackupError('Archive contains unsupported entries.')
+                if m.name == INDEX and is_main and not parts and m.size <= 1024 * 1024:
+                    refs = json.load(tar.extractfile(m))
+                    if not isinstance(refs, list) or not refs or not all(
+                            isinstance(n, str) and PART.fullmatch(n) for n in refs):
+                        raise BackupError('Invalid backup part list.')
+                    parts.extend(refs)
+                    continue
+                p = Path(m.name)
+                if (p.is_absolute() or '..' in p.parts or len(p.parts) < 2
+                        or p.parts[0] not in {'Denote', 'Denote-app-state'} or p in files):
+                    raise BackupError('Archive contains an unsafe or duplicate path.')
+                total += m.size
+                if total > 256 * 1024 * 1024:
+                    raise BackupError('Archive exceeds the restore size limit.')
+                files[p] = tar.extractfile(m).read()
+
+    unpack(Path(archive).read_bytes(), True)
+    for name in parts:
+        path = Path(archive).parent / name
+        if path.is_symlink() or not path.is_file():
+            raise BackupError('Missing encrypted part. Restore from a complete checkout of one commit.')
+        data = path.read_bytes()
+        if sha(data) != name[5:-4]:
+            raise BackupError('Encrypted part does not match the snapshot.')
+        unpack(data, False)
+    destination.mkdir(parents=True, mode=0o700, exist_ok=False)
+    for p, data in files.items():
+        target = destination / p
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with target.open('xb') as f:
+            f.write(data)
+        target.chmod(0o600)
+    return {'ok': True, 'message': 'Restored into a separate folder. Originals were left unchanged.', 'files': len(files)}
 
 def snapshot(config_path):
     config_path = Path(config_path)
@@ -178,29 +283,12 @@ def snapshot(config_path):
         if remote not in {expected, expected[:-4]}:
             raise BackupError('The backup remote differs from the configured repository. Review it before uploading.')
         tracked = set(git(repo, ['ls-files', '-z']).decode().split('\0')) - {''}
-        if not tracked.issubset(ALLOWED):
+        if any(n not in ALLOWED and not PART.fullmatch(n) for n in tracked):
             raise BackupError('Unexpected files are tracked in the backup repository. Upload was blocked.')
-        plain, source_hash, file_count = archive_notes(config['notes'], config.get('appState'))
-        # Persist ciphertext atomically. Plaintext never enters the Git working tree or index.
-        if source_hash != state.get('lastSnapshotHash') or not (repo / 'notes.tar.gz.age').exists():
-            recipient = config['recipient']
-            encrypted = run([config['age'], '--encrypt', '-r', recipient], data=plain)
-            if not encrypted.startswith(b'age-encryption.org/v1\n'):
-                raise BackupError('Encryption did not produce a recognised age archive.')
-            temp = repo / '.notes.age.tmp'
-            temp.write_bytes(encrypted)
-            temp.chmod(0o600)
-            os.replace(str(temp), str(repo / 'notes.tar.gz.age'))
-            add_paths = ['notes.tar.gz.age'] + (['README.md', 'recipient.txt'] if not tracked else [])
-            git(repo, ['add', '--'] + add_paths)
-            staged = set(git(repo, ['diff', '--cached', '--name-only', '-z']).decode().split('\0')) - {''}
-            if not staged.issubset(set(add_paths)):
-                raise BackupError('Unexpected staged files were found. Upload was blocked.')
-            if staged:
-                git(repo, ['commit', '-m', 'Encrypted Denote snapshot'])
-            state['lastSnapshotHash'] = source_hash
-            state['snapshotFiles'] = file_count
-            save_json(state_path, state)
+        if git(repo, ['diff', '--cached', '--name-only']):
+            raise BackupError('Review staged changes in the backup repository before retrying.')
+        update_snapshot(config, repo, tracked, state)
+        save_json(state_path, state)
         git_remote(repo, ['push', 'origin', 'HEAD:refs/heads/main'])
         # Check the actual remote branch, rather than assuming a successful local commit is a backup.
         local = git(repo, ['rev-parse', 'HEAD']).decode().strip()

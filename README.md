@@ -136,21 +136,30 @@ Each note is stored as a `.note.json` file in `~/Downloads/denote-notes`. The fi
 
 ## Encrypted GitHub backup
 
-This Mac is configured to encrypt notes before uploading them to the private `olliepumphrey7/denote-notes-backup` repository. The repository contains an age-encrypted archive, its public recipient and restore instructions. Plaintext note files and private keys stay outside Git.
+This Mac is configured to encrypt notes before uploading them to the private `olliepumphrey7/denote-notes-backup` repository. The repository contains age-encrypted archives, the public recipient and restore instructions. Plaintext note files and private keys stay outside Git.
 
 Open **Encrypted Backup…** from the notch context menu or Denote menu. **Back Up Now** saves the open note and reports the verified remote result. Automatic backups run on launch, hourly while Denote is open and after a normal quit saves the note. Push and remote verification retry three times when GitHub or the network drops the connection. The checkbox pauses automatic and manual uploads through the helper. Offline or rejected pushes leave the local encrypted snapshot intact and retain the last successful backup time. If that verified backup is more than 24 hours old, Denote shows a warning. No force-push or automatic merge is used.
 
 The configuration, status and helper binaries live in `~/Library/Application Support/DenoteBackup`. The private recovery identity starts in its `recovery/denote-recovery-key.txt` file. Use **Show Recovery Key File** to locate it. Store a copy separately from this Mac and outside GitHub. You can then remove the local private key; future backups need only the public recipient. Keep the recipient unchanged to retain access with that recovery identity.
 
-To restore, follow the instructions in the private backup repository. Use a separate destination folder before replacing notes. The helper also supports a guarded restore that refuses existing destinations and unsafe archive paths:
+### Storage and recovery
+
+Each Git commit is a complete snapshot. Small notes and app state are packed in `notes.tar.gz.age` with an encrypted list of required parts. Each file of 64 KiB or more gets a separate age-encrypted tar archive. Its opaque filename contains the SHA-256 of the ciphertext. A small change usually replaces only the main archive. Editing or renaming a large note replaces that part, and deleting a note removes it from the next snapshot. Older commits remain recoverable. GitHub can see part sizes, reuse and timing.
+
+The helper keeps a local fingerprint cache under `.git/denote-parts.json`. Losing it causes a fresh encryption on the next run. Restoring needs neither the cache nor the original Mac.
+
+**Restore from a complete checkout of one commit.** Clone the backup repository separately, check out the desired commit and keep all its part files next to the main archive. Use the current helper even for old snapshots. Decrypting only the main archive manually can miss large notes. From this app source checkout, run
 
 ```sh
 /usr/bin/python3 Sources/Denote/Resources/denote-backup.py restore \
-  --archive /path/to/notes.tar.gz.age \
+  --age /path/to/age \
+  --archive /path/to/backup-checkout/notes.tar.gz.age \
   --identity /path/to/denote-recovery-key.txt \
   --destination /path/to/new-restore-folder
 ```
 
-Encryption uses the official age v1.3.2 ARM64 helper on this Mac. Its downloaded release asset was checked against the publisher's SHA-256 digest. A new Mac needs age and a configured private backup checkout; preserve the recovery key before changing or removing the setup. GitHub still sees the repository, commit times and encrypted archive size.
+The helper checks each required part and decrypts the snapshot before creating the destination. Inspect the recovered files and quit Denote before replacing live files. A missing or damaged part requires a fresh checkout of the same commit or a different recovery point.
+
+Encryption uses the official age v1.3.2 ARM64 helper on this Mac. Its downloaded release asset was checked against the publisher's SHA-256 digest. A new Mac needs age and a configured private backup checkout; preserve the recovery key before changing or removing the setup.
 
 Run the encryption/restore checks with `/usr/bin/python3 Tests/encrypted-backup.test.py`. They use temporary local repositories and generated test keys.
